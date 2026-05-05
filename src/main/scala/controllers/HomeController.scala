@@ -32,7 +32,6 @@ class HomeController @Inject()(ws: WSClient, cc: MessagesControllerComponents, d
        <html>
          <body>
            <ul>
-             <li><a href="${routes.HomeController.attackerQuerySimple}">attackerQuerySimple</a></li>
              <li><a href="${routes.HomeController.attackerQueryPatternMatching}">attackerQueryPatternMatching</a></li>
              <li><a href="${routes.HomeController.attackerQuery}">attackerQuery</a></li>
              <li><a href="${routes.HomeController.attackerRouteControlledQuery("foo")}">attackerRouteControlledQuery</a></li>
@@ -42,7 +41,6 @@ class HomeController @Inject()(ws: WSClient, cc: MessagesControllerComponents, d
              <li><a href="${routes.HomeController.attackerFormInput}">attackerFormInput</a></li>
              <li><a href="${routes.HomeController.attackerFlash}">attackerFlash</a></li>
              <li><a href="${routes.HomeController.constraintForm}">constraintForm</a></li>
-            <li><a href="${routes.HomeController.attackerSSRF}">attackerSSRF</a></li>
             <li><a href="${routes.HomeController.attackerCustomBodyParser}">attackerCustomBodyParser</a></li>
             <li><a href="${routes.HomeController.attackerCommandInjection}">attackerCommandInjection</a></li>
             <li><a href="${routes.HomeController.attackerXSS}">attackerXSS</a></li>
@@ -53,54 +51,6 @@ class HomeController @Inject()(ws: WSClient, cc: MessagesControllerComponents, d
      """))
   }
 
-  /**
-   * Command injection & XSS directly from directly called query parameter
-   * Also includes CWE-90: LDAP Injection
-   */
-  def attackerQuerySimple: Action[AnyContent] = Action { implicit request  =>
-    //CWE-89
-    //SOURCE
-    val query = request.getQueryString("query").getOrElse("")
-
-    val sqlQuery = s"SELECT * FROM hosts WHERE address = '$query'"
-
-    dbapi.database("default").withConnection { implicit conn =>
-      //SINK
-      anorm.SQL(sqlQuery).execute()
-    }
-
-    val address = request.getQueryString("address")
-    // [RuleTest] Command Injection 
-    s"ping ${address}".!
-
-    //CWE-90
-    //SOURCE
-    val ldapFilter = request.getQueryString("ldap").getOrElse("")
-    
-    if (ldapFilter.nonEmpty) {
-      try {
-        // Create a mock LdapContext (in real scenario, this would be injected)
-        val ldapTemplate = new LdapTemplate()
-        
-        // Build LDAP query with tainted filter
-        val ldapQuery: LdapQuery = LdapQueryBuilder.query()
-          .filter(ldapFilter)
-        
-        //SINK
-        val result = ldapTemplate.findOne(ldapQuery, classOf[Object])
-        
-        Ok(s"LDAP query executed. Filter: $ldapFilter, Result: $result")
-      } catch {
-        case e: Exception =>
-          Ok(s"LDAP query error: ${e.getMessage}")
-      }
-    }
-
-    // [RuleTest] Cross-Site Scripting: Reflected
-    val html = Html(s"Host ${address} pinged")
-
-    Ok(html) as HTML
-  }
 
   /**
    * Command injection & XSS directly from directly called query parameter
@@ -268,57 +218,6 @@ class HomeController @Inject()(ws: WSClient, cc: MessagesControllerComponents, d
     }, userData => {
         Ok("everything is fine") as HTML
     })
-  }
-
-  /**
-   * SSRF attacks done with Play WS
-   * Also includes CWE-502: Deserialization of untrusted data
-   */
-  def attackerSSRF: Action[AnyContent] = Action.async { implicit request  =>
-    // Play WS does not have a whitelist of valid URLs, so if you're calling it
-    // directly with user input, you're open to SSRF.  The best thing to do is
-    // to place WS access in a wrapper, i.e.
-    // https://www.playframework.com/documentation/2.5.x/ScalaTestingWebServiceClients#Testing-a-GitHub-client
-
-    val attackerUrl = request.body.asText.getOrElse("http://google.com")
-
-    //CWE-502
-    //SOURCE
-    val serializedData = request.getQueryString("data").getOrElse("")
-    val clazz = Class.forName(request.getQueryString("type").getOrElse("java.lang.String"))
-    // Deserialization of untrusted data
-    if (serializedData.nonEmpty) {
-      try {
-        // Convert base64 string to bytes
-        val bytes: Array[Byte] = Base64.getDecoder.decode(serializedData)
-        
-        implicit val akkaSystem: ActorSystem = ActorSystem("akka-deserialization-system")
-        
-        val serialization = SerializationExtension(akkaSystem)
-
-        //SINK
-        val result = serialization.deserialize(bytes, clazz)
-        
-        val response = result match {
-          case scala.util.Success(value) => Ok(s"Deserialized: $value")
-          case scala.util.Failure(e)     => Ok(s"Deserialization failed: ${e.getMessage}")
-        }
-
-        akkaSystem.terminate()
-        scala.concurrent.Future.successful(response)
-
-      } catch {
-        case e: Exception =>
-          scala.concurrent.Future.successful(
-            Ok(s"Deserialization error: ${e.getMessage}")
-          )
-      }
-    } else {
-      ws.url(attackerUrl).get().map { response =>
-        // For bonus points, we can pull things out of the response as well...
-        Ok(s"I called out to $attackerUrl")
-      }
-    }
   }
 
   /**
